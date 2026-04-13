@@ -1,0 +1,9 @@
+{
+  "prompt": "A Medical Operations and Process Governance Middle Platform API Service designed for hospital administrative management. The system provides unified domain interfaces for administrators, reviewers, general users, and auditors. Core modules include identity and organization management with role-based access control, a workflow engine supporting conditional branching, parallel approvals, SLA enforcement (48-hour default), and full audit trails, an operations analytics module offering real-time and snapshot-based metrics dashboards, a secure export system with field-level desensitization and traceability, and a data governance layer supporting validation, versioning, lineage tracking, and rollback. The system enforces strict multi-tenant data isolation at the organization level. Security features include encrypted storage of sensitive data, HTTPS-only communication, login risk control with lockout policies, and immutable audit logging. File attachments are validated, deduplicated, and securely accessed based on organization and business ownership. The system is implemented as a backend service with FastAPI, PostgreSQL, and SQLAlchemy, fully containerized using Docker Compose with no external dependencies.",
+  "project_type": "pure_backend",
+  "frontend_language": "None",
+  "backend_language": "Python",
+  "frontend_framework": "None",
+  "backend_framework": "FastAPI",
+  "database": "PostgreSQL"
+}
