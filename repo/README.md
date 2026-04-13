@@ -24,11 +24,11 @@ Key features include:
 ## 🧱 Tech Stack
 
 - **Framework**: FastAPI (Python 3.11+)
-- **Database**: PostgreSQL 16+
+- **Database**: PostgreSQL 15+
 - **ORM**: SQLAlchemy 2.x + Alembic
 - **Authentication**: JWT + OAuth2
 - **Workflow**: Custom SQLAlchemy-based workflow engine with SLA support
-- **Background Tasks**: Celery + Redis
+- **Background Tasks**: FastAPI `BackgroundTasks`
 - **Containerization**: Docker + Docker Compose
 - **Testing**: Pytest
 
@@ -42,7 +42,7 @@ Start the entire system using:
 docker compose up --build
 ```
 
-This will build the API service, start PostgreSQL, run migrations, and expose all endpoints.
+This will build the API service, start PostgreSQL, run `alembic upgrade head` via `entrypoint.sh`, then start the API.
 
 🌐 Service Access
 After startup:
@@ -64,11 +64,14 @@ After startup:
    Open `http://localhost:8000/docs` — Swagger UI should load successfully.
 
 3. **Test Authentication Flow**
-   - **Default Admin Login**:
-     - Email: `admin@example.com`
-     - Password: `AdminPassword123!`
-   - Register a new user
-   - Login
+   - Copy `.env.example` to `.env` and set `DATA_ENCRYPTION_KEY` (Fernet key; see **Database & Migrations** below).
+   - **Default Admin Login** (after seed runs on startup):
+     - `username`: `admin`
+     - `organization_code`: `DEFAULT_ORG`
+     - `password`: `AdminPassword123!`
+   - Register a new user against the seeded **Default Organization** UUID (from Swagger `GET` responses or your database).
+   - Login with **username**, **password**, and **organization_code**
+   - **Create a dedicated tenant**: `POST /api/v1/organizations` requires a JWT; the response includes a new **access_token** scoped to the new organization (use it for subsequent calls).
    - Access protected endpoints with JWT
 
 4. **Verify Multi-Tenancy**
@@ -90,44 +93,59 @@ After startup:
 ```
 .
 ├── app/
-│   ├── api/                  # Domain interfaces (identity, operations, workflow, etc.)
-│   ├── core/                 # Security, dependencies, config
-│   ├── db/                   # SQLAlchemy models, session, migrations
-│   ├── models/               # Core data models
+│   ├── api/                  # FastAPI routes and dependencies
+│   ├── core/                 # Security, config, exception/response policies
+│   ├── database/             # SQLAlchemy models, session, seed, triggers
+│   ├── engine/               # Workflow execution engine
 │   ├── schemas/              # Pydantic request/response models
-│   ├── services/             # Business logic
-│   ├── utils/                # Security, export, desensitization, audit
+│   ├── services/             # Audit/export domain services
+│   ├── utils/                # Shared desensitization helpers
 │   └── main.py
 ├── alembic/                  # Database migrations
 ├── docker-compose.yml
 ├── Dockerfile
+├── entrypoint.sh             # alembic upgrade head, then uvicorn
 ├── requirements.txt
 ├── run_tests.sh
 ├── README.md
-└── tests/
-    ├── unit/
-    └── integration/
+├── API_tests/                # API-level tests
+└── unit_tests/               # Unit tests
 ```
 
 ---
 
 ## 🗄️ Database & Migrations
 
-Database migrations are managed automatically via Alembic on startup.  
-Manual migration command (if needed inside the container):
+- **Docker**: migrations run **before** the app starts (`entrypoint.sh` runs `alembic upgrade head`).
+- **Baseline**: revision `20260413_0000` is explicit Alembic DDL (`create_table`, `create_index`, constraints) for deterministic reviewable schema setup.
+- **Incremental revisions**: `20260413_0001` adds organization invites, and `20260414_0002` adds lineage/task comment + tenant-scoped username uniqueness.
+- **Encryption key**: set `DATA_ENCRYPTION_KEY` in `.env` to a Fernet key (required for encrypted fields):
+
+```bash
+python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+```
+
+Manual migration (inside the container or with the same `DATABASE_URL`):
 
 ```bash
 alembic upgrade head
 ```
 
+## Required Configuration
+
+Before startup, create `.env` from `.env.example` and set a valid `DATA_ENCRYPTION_KEY`.
+The application fails fast if this key is missing or invalid.
+
 ---
 
 ## 🔐 Security Features
 
-- HTTPS only in production
-- Encrypted storage of sensitive fields (ID numbers, contact info)
+- Production TLS is mandatory via reverse proxy/load balancer termination
+- Application-level HTTPS enforcement is controlled by `ENFORCE_HTTPS=true`
+- Local development can use `ENFORCE_HTTPS=false`
+- Encrypted storage of sensitive authentication fields (username and email at rest)
 - Role-based data desensitization
-- Login attempt lockout (5 failures → 30 min lock)
+- Login attempt lockout (5 consecutive wrong passwords → 30 min lock)
 - Immutable audit trails and operation logs
 - File upload validation (≤20MB, format check, deduplication)
 - Organization-level data isolation

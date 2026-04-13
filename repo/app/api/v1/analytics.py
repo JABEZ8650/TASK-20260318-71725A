@@ -1,15 +1,118 @@
 from typing import Any
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
-from sqlalchemy import func
+from sqlalchemy import func, String, cast, Float
 
 from app.database.session import get_db
 from app.database.models import User, WorkflowInstance, WorkflowTask, Attachment, AuditLog
 from app.schemas.analytics import DashboardSummaryResponse, WorkflowAnalytics, TaskAnalytics, UserAnalytics, AttachmentAnalytics
 from app.api.deps import RequirePermission
+from app.core.response import safe_response
 
 router = APIRouter()
+
+
+@router.get("/medical-ops")
+async def get_medical_ops_summary(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(RequirePermission("analytics:read")),
+) -> Any:
+    """
+    Domain-aligned operational metrics backed by workflow/audit artifacts.
+    """
+    org_id = current_user.organization_id
+    activity_res = await db.execute(
+        select(func.count(AuditLog.id)).where(AuditLog.organization_id == org_id)
+    )
+    message_reach_res = await db.execute(
+        select(func.count(Attachment.id)).where(Attachment.organization_id == org_id)
+    )
+    sla_res = await db.execute(
+        select(func.count(WorkflowTask.id)).where(
+            WorkflowTask.organization_id == org_id, WorkflowTask.status == "sla_breached"
+        )
+    )
+    attendance_anomaly_res = await db.execute(
+        select(func.count(WorkflowTask.id)).where(
+            WorkflowTask.organization_id == org_id, WorkflowTask.status == "pending"
+        )
+    )
+    return {
+        "activity_events": activity_res.scalar() or 0,
+        "message_reach_count": message_reach_res.scalar() or 0,
+        "work_order_sla_breaches": sla_res.scalar() or 0,
+        "attendance_anomalies": attendance_anomaly_res.scalar() or 0,
+    }
+
+
+@router.get("/search")
+async def search_medical_operations(
+    keyword: str | None = Query(default=None, min_length=2),
+    appointment_id: str | None = Query(default=None),
+    patient_id: str | None = Query(default=None),
+    doctor_id: str | None = Query(default=None),
+    min_expense: float | None = Query(default=None, ge=0),
+    max_expense: float | None = Query(default=None, ge=0),
+    status: str | None = Query(default=None),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
+    sort_by: str = Query(default="created_at", pattern="^(created_at|updated_at|business_number)$"),
+    sort_order: str = Query(default="desc", pattern="^(asc|desc)$"),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(RequirePermission("analytics:read")),
+) -> Any:
+    """
+    Multi-criteria search across workflow payload for appointment/patient/doctor/expense fields.
+    """
+    org_id = current_user.organization_id
+    query = select(WorkflowInstance).where(WorkflowInstance.organization_id == org_id)
+
+    if keyword:
+        search_pattern = f"%{keyword}%"
+        query = query.where(cast(WorkflowInstance.payload, String).ilike(search_pattern))
+    if appointment_id:
+        query = query.where(cast(WorkflowInstance.payload["appointment_id"].astext, String) == appointment_id)
+    if patient_id:
+        query = query.where(cast(WorkflowInstance.payload["patient_id"].astext, String) == patient_id)
+    if doctor_id:
+        query = query.where(cast(WorkflowInstance.payload["doctor_id"].astext, String) == doctor_id)
+    if min_expense is not None:
+        query = query.where(cast(WorkflowInstance.payload["expense"].astext, Float) >= min_expense)
+    if max_expense is not None:
+        query = query.where(cast(WorkflowInstance.payload["expense"].astext, Float) <= max_expense)
+    if status:
+        query = query.where(WorkflowInstance.status == status)
+
+    sort_column = getattr(WorkflowInstance, sort_by)
+    if sort_order == "asc":
+        query = query.order_by(sort_column.asc())
+    else:
+        query = query.order_by(sort_column.desc())
+
+    offset = (page - 1) * page_size
+    paged_query = query.offset(offset).limit(page_size)
+    matches = await db.execute(paged_query)
+    rows = matches.scalars().all()
+
+    total_count_res = await db.execute(select(func.count()).select_from(query.subquery()))
+    total_count = total_count_res.scalar() or 0
+
+    return safe_response({
+        "count": len(rows),
+        "total": total_count,
+        "page": page,
+        "page_size": page_size,
+        "results": [
+            {
+                "workflow_id": row.id,
+                "business_number": row.business_number,
+                "status": row.status,
+                "payload": row.payload,
+            }
+            for row in rows
+        ],
+    }, current_user)
 
 @router.get("/dashboard", response_model=DashboardSummaryResponse)
 async def get_dashboard_summary(

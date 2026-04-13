@@ -1,5 +1,6 @@
 from pydantic import BaseModel
 from typing import Optional, List
+from typing import Literal
 
 class PermissionBase(BaseModel):
     name: str # format: `resource:action`
@@ -14,7 +15,7 @@ class PermissionResponse(PermissionBase):
     model_config = {"from_attributes": True}
 
 class RoleBase(BaseModel):
-    name: str
+    name: Literal["administrator", "reviewer", "general_user", "auditor"]
     description: Optional[str] = None
 
 class RoleCreate(RoleBase):

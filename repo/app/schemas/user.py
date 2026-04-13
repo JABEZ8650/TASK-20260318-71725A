@@ -1,7 +1,6 @@
 from typing import Optional
 from pydantic import BaseModel, EmailStr, field_validator
 from datetime import datetime
-import re
 
 class UserBase(BaseModel):
     username: str
@@ -15,9 +14,7 @@ def validate_strong_password(v: str) -> str:
     if not any(char.isalpha() for char in v):
          raise ValueError("Password must contain at least one alpha character.")
     if not any(char.isdigit() for char in v):
-         raise ValueError("Password must contain at least one numeric character.")
-    if not str.isalnum(v.replace("_", "").replace("!", "").replace("@", "").replace("#", "").replace("$", "")):
-         pass # Allow common special chars, but base logic mandates alphanumeric combo cleanly
+        raise ValueError("Password must contain at least one numeric character.")
     return v
 
 class UserCreate(UserBase):

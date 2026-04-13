@@ -30,3 +30,4 @@ class WorkflowInstanceResponse(BaseModel):
 
 class ResolveTaskRequest(BaseModel):
     action: str # "approve" or "reject" (usually maps to "on_approve" or "on_reject" transitions defined in the node)
+    comment: Optional[str] = None

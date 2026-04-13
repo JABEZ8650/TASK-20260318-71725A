@@ -17,9 +17,25 @@ async def run_workflow(db: AsyncSession, instance_id: str):
         return
         
     # Fetch template
-    tmplt_result = await db.execute(select(WorkflowTemplate).where(WorkflowTemplate.id == instance.template_id))
+    tmplt_result = await db.execute(
+        select(WorkflowTemplate).where(
+            WorkflowTemplate.id == instance.template_id,
+            WorkflowTemplate.organization_id == instance.organization_id,
+        )
+    )
     template = tmplt_result.scalar_one_or_none()
     if not template:
+        instance.status = "failed"
+        db.add(instance)
+        await db.commit()
+        await log_audit_event(
+            db,
+            "WORKFLOW_FAILED",
+            "WorkflowInstance",
+            organization_id=instance.organization_id,
+            entity_id=instance.id,
+            details={"reason": "Template not found in organization boundary"},
+        )
         return
         
     nodes = template.definition.get("nodes", {})
@@ -52,37 +68,53 @@ async def run_workflow(db: AsyncSession, instance_id: str):
             await db.commit()
             
         elif node_type == "task":
-            # Halts execution to spawn a human task
-            role_name = node.get("role_name")
-            sla_hours = node.get("sla_hours", 0)
-            
-            # lookup Role ID
-            role_req = await db.execute(select(Role).where(Role.name == role_name, Role.organization_id == instance.organization_id))
-            role = role_req.scalar_one_or_none()
-            assigned_role_id = role.id if role else None
-            
-            # calculate SLA
-            due_at = None
-            if sla_hours > 0:
-                due_at = datetime.now(timezone.utc) + timedelta(hours=sla_hours)
-                
-            task = WorkflowTask(
-                instance_id=instance.id,
-                organization_id=instance.organization_id,
-                assigned_role_id=assigned_role_id,
-                node_id=current_node_id,
-                status="pending",
-                due_at=due_at
-            )
-            db.add(task)
+            # Supports single, joint, and parallel approvals.
+            mode = node.get("approval_mode", "single")
+            role_names = node.get("role_names") or []
+            if not role_names and node.get("role_name"):
+                role_names = [node.get("role_name")]
+            if not role_names:
+                role_names = ["reviewer"]
+
+            sla_hours = node.get("sla_hours", 48)
+            reminder_hours_before = node.get("reminder_hours_before", 12)
+            due_at = datetime.now(timezone.utc) + timedelta(hours=sla_hours)
+            reminder_due_at = due_at - timedelta(hours=reminder_hours_before)
+
+            for role_name in role_names:
+                role_req = await db.execute(
+                    select(Role).where(
+                        Role.name == role_name,
+                        Role.organization_id == instance.organization_id,
+                    )
+                )
+                role = role_req.scalar_one_or_none()
+                task = WorkflowTask(
+                    instance_id=instance.id,
+                    organization_id=instance.organization_id,
+                    assigned_role_id=role.id if role else None,
+                    node_id=current_node_id,
+                    status="pending",
+                    due_at=due_at,
+                    reminder_due_at=reminder_due_at,
+                )
+                db.add(task)
+                await db.flush()
+                await log_audit_event(
+                    db,
+                    "WORKFLOW_TASK_CREATED",
+                    "WorkflowTask",
+                    organization_id=instance.organization_id,
+                    entity_id=task.id,
+                    details={
+                        "node_id": current_node_id,
+                        "role": role_name,
+                        "due_at": str(due_at),
+                        "mode": mode,
+                    },
+                )
             await db.commit()
-            
-            await log_audit_event(
-                db, "WORKFLOW_TASK_CREATED", "WorkflowTask", 
-                organization_id=instance.organization_id, entity_id=task.id, 
-                details={"node_id": current_node_id, "role": role_name, "due_at": str(due_at)}
-            )
-            break # Halt while true loop
+            break
             
         elif node_type == "end":
             end_status = node.get("status", "completed") # e.g. approved or rejected

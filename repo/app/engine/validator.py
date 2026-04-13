@@ -36,8 +36,11 @@ def validate_workflow_definition(definition: dict) -> list[str]:
                   errors.append(f"Condition node '{key}' natively requires strictly mapped 'on_true' and 'on_false' paths.")
                   
          elif node_type == "task":
-             if "role_name" not in node:
-                  errors.append(f"Task node '{key}' structurally lacks 'role_name' constraint hook.")
+            if "role_name" not in node and "role_names" not in node:
+                 errors.append(f"Task node '{key}' must define 'role_name' or 'role_names'.")
+            approval_mode = node.get("approval_mode", "single")
+            if approval_mode not in {"single", "parallel", "joint"}:
+                 errors.append(f"Task node '{key}' has unsupported approval_mode '{approval_mode}'.")
                   
          elif node_type == "end":
              has_end = True

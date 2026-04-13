@@ -1,9 +1,10 @@
 import uuid
-from datetime import datetime, timezone
-from sqlalchemy import Column, String, Boolean, Integer, DateTime, ForeignKey, Table
+from datetime import datetime, timezone, date
+from sqlalchemy import Column, String, Boolean, Integer, DateTime, Date, ForeignKey, Table, UniqueConstraint
 from sqlalchemy.orm import relationship
 from sqlalchemy.dialects.postgresql import UUID, JSONB
 from app.database.base import Base
+from app.core.security import encrypt_sensitive_value, decrypt_sensitive_value, sensitive_lookup_hash
 
 def generate_uuid():
     return str(uuid.uuid4())
@@ -52,7 +53,23 @@ class Organization(Base):
     
     id = Column(UUID(as_uuid=False), primary_key=True, default=generate_uuid, index=True)
     name = Column(String, unique=True, index=True, nullable=False)
+    organization_code = Column(String, unique=True, index=True, nullable=False)
+    created_by_id = Column(UUID(as_uuid=False), ForeignKey("users.id"), nullable=True, index=True)
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+
+
+class OrganizationInvite(Base):
+    __tablename__ = "organization_invites"
+
+    id = Column(UUID(as_uuid=False), primary_key=True, default=generate_uuid, index=True)
+    organization_id = Column(UUID(as_uuid=False), ForeignKey("organizations.id"), nullable=False, index=True)
+    invited_email_lookup_hash = Column(String, nullable=False, index=True)
+    token = Column(String, unique=True, index=True, nullable=False)
+    expires_at = Column(DateTime(timezone=True), nullable=False, index=True)
+    used_at = Column(DateTime(timezone=True), nullable=True)
+    created_by_id = Column(UUID(as_uuid=False), ForeignKey("users.id"), nullable=False)
+    used_by_id = Column(UUID(as_uuid=False), ForeignKey("users.id"), nullable=True)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
 
 class FailedLoginAttempt(Base):
     __tablename__ = "failed_login_attempts"
@@ -63,10 +80,15 @@ class FailedLoginAttempt(Base):
 
 class User(Base):
     __tablename__ = "users"
+    __table_args__ = (
+        UniqueConstraint("organization_id", "username_lookup_hash", name="uq_users_org_username_lookup_hash"),
+    )
     
     id = Column(UUID(as_uuid=False), primary_key=True, default=generate_uuid, index=True)
-    username = Column(String, unique=True, index=True, nullable=False)
-    email = Column(String, unique=True, index=True, nullable=False)
+    username_ciphertext = Column("username", String, nullable=False)
+    username_lookup_hash = Column(String, index=True, nullable=False)
+    email_ciphertext = Column("email", String, nullable=False)
+    email_lookup_hash = Column(String, unique=True, index=True, nullable=False)
     hashed_password = Column(String, nullable=False)
     is_active = Column(Boolean, default=True)
     
@@ -83,6 +105,24 @@ class User(Base):
     # In caching relationships using implicit joins through UserRole
     # We want to traverse `user -> user_roles -> roles -> permissions` easily
     roles = relationship("Role", secondary="user_roles")
+
+    @property
+    def username(self) -> str:
+        return decrypt_sensitive_value(self.username_ciphertext)
+
+    @username.setter
+    def username(self, value: str) -> None:
+        self.username_ciphertext = encrypt_sensitive_value(value)
+        self.username_lookup_hash = sensitive_lookup_hash(value)
+
+    @property
+    def email(self) -> str:
+        return decrypt_sensitive_value(self.email_ciphertext)
+
+    @email.setter
+    def email(self, value: str) -> None:
+        self.email_ciphertext = encrypt_sensitive_value(value)
+        self.email_lookup_hash = sensitive_lookup_hash(value)
 
 class AuditLog(Base):
     __tablename__ = "audit_logs"
@@ -133,7 +173,7 @@ class WorkflowInstance(Base):
     organization_id = Column(UUID(as_uuid=False), ForeignKey("organizations.id"), nullable=False, index=True)
     creator_id = Column(UUID(as_uuid=False), ForeignKey("users.id"), nullable=False)
     
-    business_number = Column(String, nullable=False, index=True) # Uniqueness mapped idempotency constraint
+    business_number = Column(String, nullable=False, index=True) # Business identifier; 24h idempotency enforced via workflow_idempotency_keys
     
     status = Column(String, nullable=False, default="active") # active, completed, rejected, failed
     current_node_id = Column(String, nullable=False)
@@ -143,6 +183,21 @@ class WorkflowInstance(Base):
     
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
     updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+
+
+class WorkflowIdempotencyKey(Base):
+    __tablename__ = "workflow_idempotency_keys"
+    __table_args__ = (
+        UniqueConstraint("organization_id", "idempotency_key", name="uq_workflow_idempotency_org_key"),
+    )
+
+    id = Column(UUID(as_uuid=False), primary_key=True, default=generate_uuid, index=True)
+    organization_id = Column(UUID(as_uuid=False), ForeignKey("organizations.id"), nullable=False, index=True)
+    idempotency_key = Column(String, nullable=False, index=True)
+    workflow_instance_id = Column(UUID(as_uuid=False), ForeignKey("workflow_instances.id"), nullable=False, index=True)
+    expires_at = Column(DateTime(timezone=True), nullable=False, index=True)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
+
 
 class WorkflowTask(Base):
     __tablename__ = "workflow_tasks"
@@ -157,9 +212,11 @@ class WorkflowTask(Base):
     status = Column(String, nullable=False, default="pending") # pending, completed, sla_breached
     
     due_at = Column(DateTime(timezone=True), nullable=True) # The exact timestamp when this breaches SLA
+    reminder_due_at = Column(DateTime(timezone=True), nullable=True)
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
     completed_at = Column(DateTime(timezone=True), nullable=True)
     completed_by_id = Column(UUID(as_uuid=False), ForeignKey("users.id"), nullable=True)
+    decision_comment = Column(String, nullable=True)
 
 class Attachment(Base):
     __tablename__ = "attachments"
@@ -175,6 +232,8 @@ class Attachment(Base):
     # Traceability & Multi-Tenancy
     organization_id = Column(UUID(as_uuid=False), ForeignKey("organizations.id"), nullable=False, index=True)
     uploader_id = Column(UUID(as_uuid=False), ForeignKey("users.id"), nullable=False)
+    business_type = Column(String, nullable=False, index=True)
+    business_id = Column(String, nullable=False, index=True)
     
     timestamp = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), index=True)
 
@@ -192,6 +251,19 @@ class ExportJob(Base):
     
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
     completed_at = Column(DateTime(timezone=True), nullable=True)
+
+
+class DataLineage(Base):
+    __tablename__ = "data_lineage"
+
+    id = Column(UUID(as_uuid=False), primary_key=True, default=generate_uuid, index=True)
+    organization_id = Column(UUID(as_uuid=False), ForeignKey("organizations.id"), nullable=False, index=True)
+    source_type = Column(String, nullable=False, index=True)
+    source_id = Column(String, nullable=False, index=True)
+    target_type = Column(String, nullable=False, index=True)
+    target_id = Column(String, nullable=False, index=True)
+    trace_id = Column(String, nullable=False, index=True)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
 
 class BatchImport(Base):
     __tablename__ = "batch_imports"
@@ -216,8 +288,79 @@ class BatchImportError(Base):
     record_index = Column(Integer, nullable=False) # Which array index natively failed
     error_message = Column(String, nullable=False)
     raw_payload = Column(JSONB, nullable=False) # The structurally corrupt dictionary
+    retry_count = Column(Integer, nullable=False, default=0)
     
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+
+
+class BackupSnapshot(Base):
+    __tablename__ = "backup_snapshots"
+    __table_args__ = (
+        UniqueConstraint("organization_id", "backup_date", name="uq_backup_snapshot_org_date"),
+    )
+
+    id = Column(UUID(as_uuid=False), primary_key=True, default=generate_uuid, index=True)
+    organization_id = Column(UUID(as_uuid=False), ForeignKey("organizations.id"), nullable=False, index=True)
+    created_by_id = Column(UUID(as_uuid=False), ForeignKey("users.id"), nullable=False)
+    backup_date = Column(Date, nullable=False, index=True, default=date.today)
+    status = Column(String, nullable=False, default="completed")
+    file_path = Column(String, nullable=False)
+    record_count = Column(Integer, nullable=False, default=0)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
+
+
+class DataDictionaryEntry(Base):
+    __tablename__ = "data_dictionary_entries"
+    __table_args__ = (
+        UniqueConstraint("organization_id", "entity_name", "field_name", name="uq_data_dictionary_org_entity_field"),
+    )
+
+    id = Column(UUID(as_uuid=False), primary_key=True, default=generate_uuid, index=True)
+    organization_id = Column(UUID(as_uuid=False), ForeignKey("organizations.id"), nullable=False, index=True)
+    entity_name = Column(String, nullable=False, index=True)
+    field_name = Column(String, nullable=False, index=True)
+    field_type = Column(String, nullable=False)
+    classification = Column(String, nullable=False, default="internal")
+    description = Column(String, nullable=True)
+    created_by_id = Column(UUID(as_uuid=False), ForeignKey("users.id"), nullable=False)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
+    updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc), nullable=False)
+
+
+class MetricSnapshot(Base):
+    __tablename__ = "metric_snapshots"
+    __table_args__ = (
+        UniqueConstraint("organization_id", "metric_name", "snapshot_date", name="uq_metric_snapshot_org_metric_date"),
+    )
+
+    id = Column(UUID(as_uuid=False), primary_key=True, default=generate_uuid, index=True)
+    organization_id = Column(UUID(as_uuid=False), ForeignKey("organizations.id"), nullable=False, index=True)
+    metric_name = Column(String, nullable=False, index=True)
+    metric_value = Column(Integer, nullable=False, default=0)
+    dimensions = Column(JSONB, nullable=False, default=dict)
+    snapshot_date = Column(Date, nullable=False, index=True, default=date.today)
+    captured_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
+    captured_by_id = Column(UUID(as_uuid=False), ForeignKey("users.id"), nullable=True)
+
+
+class RevokedToken(Base):
+    __tablename__ = "revoked_tokens"
+
+    jti = Column(String, primary_key=True, index=True)
+    user_id = Column(UUID(as_uuid=False), ForeignKey("users.id"), nullable=False, index=True)
+    organization_id = Column(UUID(as_uuid=False), ForeignKey("organizations.id"), nullable=False, index=True)
+    revoked_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
+    expires_at = Column(DateTime(timezone=True), nullable=False, index=True)
+
+class PasswordResetToken(Base):
+    __tablename__ = "password_reset_tokens"
+
+    token = Column(String, primary_key=True, index=True)
+    user_id = Column(UUID(as_uuid=False), ForeignKey("users.id"), nullable=False, index=True)
+    organization_id = Column(UUID(as_uuid=False), ForeignKey("organizations.id"), nullable=False, index=True)
+    expires_at = Column(DateTime(timezone=True), nullable=False, index=True)
+    used_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
 
 # Application-Level Immutability Hooks
 from sqlalchemy import event

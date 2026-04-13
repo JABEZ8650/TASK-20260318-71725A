@@ -1,8 +1,10 @@
 import pytest
 from jose import jwt
 from datetime import datetime, timezone
+from fastapi import HTTPException
 from app.core.security import get_password_hash, verify_password, create_access_token
 from app.core.config import settings
+from app.api.deps import get_current_user
 
 def test_password_hashing():
     password = "supersecretpassword"
@@ -29,3 +31,27 @@ def test_jwt_generation():
     delta = exp_time - datetime.now(timezone.utc)
     # The delta should be around ACCESS_TOKEN_EXPIRE_MINUTES
     assert delta.total_seconds() > 0
+
+
+@pytest.mark.asyncio
+async def test_revoked_token_is_rejected():
+    class _Result:
+        def __init__(self, value):
+            self._value = value
+
+        def scalar_one_or_none(self):
+            return self._value
+
+    class _RevokedDb:
+        async def execute(self, *_args, **_kwargs):
+            return _Result(object())
+
+    token = jwt.encode(
+        {"sub": "user_123", "org_id": "org_123", "jti": "revoked-jti"},
+        settings.SECRET_KEY,
+        algorithm=settings.ALGORITHM,
+    )
+    with pytest.raises(HTTPException) as exc:
+        await get_current_user(db=_RevokedDb(), token=token)
+    assert exc.value.status_code == 401
+    assert "revoked" in str(exc.value.detail).lower()

@@ -9,11 +9,15 @@ class TestAuditImmutability:
     @pytest.mark.asyncio
     async def test_audit_log_created_on_login_failure(self, async_client):
         # Fire off an explicitly failing auth mapping
-        response = await async_client.post("/api/v1/auth/login", data={"username": "fake@fake.com", "password": "bad"})
-        assert response.status_code == 400
-        
-        # Since we just use basic HTTPX requests, assert DB side effect 200/400 limits organically
-        assert response.status_code in [400, 422, 500]
+        response = await async_client.post(
+            "/api/v1/auth/login",
+            data={
+                "username": "fake@fake.com",
+                "password": "bad",
+                "organization_code": "DEFAULT_ORG",
+            },
+        )
+        assert response.status_code in [400, 422]
         
     @pytest.mark.asyncio
     async def test_audit_logs_cannot_be_deleted_via_sqlalchemy(self, db_session):
@@ -24,7 +28,7 @@ class TestAuditImmutability:
             action_type="TEST",
             entity_type="Test",
             organization_id="00000000-0000-0000-0000-000000000000",
-            uploader_id="00000000-0000-0000-0000-000000000000" # Dummy mappings
+            actor_id="00000000-0000-0000-0000-000000000000"
         )
         
         with pytest.raises(Exception) as exc_info:

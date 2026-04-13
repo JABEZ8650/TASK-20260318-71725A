@@ -5,6 +5,7 @@ from app.database.session import get_db
 from app.database.models import User
 from app.api.deps import RequirePermission
 from app.services.audit import log_audit_event
+from app.core.response import safe_response
 
 router = APIRouter()
 
@@ -23,4 +24,7 @@ async def ops_approve_workflow(
         details={"status": "APPROVED"}
     )
     
-    return {"status": "success", "workflow_id": workflow_id, "approved_by": current_user.email}
+    return safe_response(
+        {"status": "success", "workflow_id": workflow_id, "approved_by": current_user.email},
+        current_user,
+    )

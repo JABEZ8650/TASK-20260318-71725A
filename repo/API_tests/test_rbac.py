@@ -1,7 +1,5 @@
 import pytest
-from httpx import AsyncClient
 from app.main import app
-from app.database.session import AsyncSessionLocal
 
 class TestRBACBoundaries:
     @pytest.mark.asyncio
@@ -28,6 +26,5 @@ class TestRBACBoundaries:
              
         app.dependency_overrides[get_current_user] = mock_admin_user
         response = await async_client.post("/api/v1/workflows/admin/check-slas")
-        # In actual test environment with DB, we expect 200 or 500 depending on fixture setup
-        assert response.status_code in [200, 500]
+        assert response.status_code == 200
         app.dependency_overrides.clear()

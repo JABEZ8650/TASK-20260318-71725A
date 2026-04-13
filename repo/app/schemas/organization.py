@@ -4,6 +4,7 @@ from typing import Optional
 
 class OrganizationBase(BaseModel):
     name: str
+    organization_code: str
 
 class OrganizationCreate(OrganizationBase):
     pass
@@ -16,3 +17,20 @@ class OrganizationInDBBase(OrganizationBase):
 
 class Organization(OrganizationInDBBase):
     pass
+
+
+class OrganizationCreateResult(BaseModel):
+    """Returned after creating a tenant; includes a fresh JWT scoped to the new organization."""
+
+    organization: Organization
+    access_token: str
+    token_type: str = "bearer"
+
+
+class OrganizationInviteCreate(BaseModel):
+    email: str
+    expires_in_hours: int = 48
+
+
+class OrganizationJoinRequest(BaseModel):
+    invite_token: str

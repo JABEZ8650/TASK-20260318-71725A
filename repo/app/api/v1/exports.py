@@ -8,8 +8,8 @@ from sqlalchemy.future import select
 from app.database.session import get_db
 from app.database.models import User, ExportJob, AuditLog
 from app.schemas.export import ExportJobCreate, ExportJobResponse
-from app.api.deps import RequirePermission, get_current_user
-from app.services.exporter import run_export_job
+from app.api.deps import RequirePermission
+from app.services.exporter import run_export_job, resolve_export_fields, resolve_export_filters
 from app.services.audit import log_audit_event
 
 router = APIRouter()
@@ -22,7 +22,12 @@ async def create_export_job(
     # Need generic read permissions over targets to securely request dumps
     current_user: User = Depends(RequirePermission("exports:create"))
 ) -> Any:
-    
+    try:
+        resolved_fields = resolve_export_fields(export_in.entity_type, export_in.fields)
+        resolved_filters = resolve_export_filters(export_in.entity_type, export_in.filters)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
     # Secure job instantiation natively returning 202
     job = ExportJob(
          organization_id=current_user.organization_id,
@@ -38,11 +43,22 @@ async def create_export_job(
     await log_audit_event(
          db, "EXPORT_STARTED", "ExportJob", actor_id=current_user.id,
          organization_id=current_user.organization_id, entity_id=job.id,
-         details={"entity": export_in.entity_type, "filters": export_in.filters}
+         details={"entity": export_in.entity_type, "filters": resolved_filters}
     )
     
     # Mount execution natively off the request loop securely passing ID and parameters
-    background_tasks.add_task(run_export_job, job.id, export_in.filters, export_in.fields)
+    actor_permissions = {
+        perm.name
+        for role in current_user.roles
+        for perm in role.permissions
+    }
+    background_tasks.add_task(
+        run_export_job,
+        job.id,
+        resolved_filters,
+        resolved_fields,
+        list(actor_permissions),
+    )
     
     return job
     
@@ -50,7 +66,7 @@ async def create_export_job(
 async def get_export_job_status(
     job_id: str,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(RequirePermission("exports:create"))
 ) -> Any:
     
     # Secure bound mapping tracking
@@ -68,7 +84,7 @@ async def get_export_job_status(
 async def download_export_payload(
     job_id: str,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(RequirePermission("exports:create"))
 ) -> Any:
     
     res = await db.execute(select(ExportJob).where(

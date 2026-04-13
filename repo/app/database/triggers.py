@@ -26,6 +26,8 @@ async def enforce_audit_immutability(db: AsyncSession):
         """))
         
         await db.commit()
+        return True
     except Exception as e:
         logger.warning(f"Failed to apply DB-layer immutability triggers (likely already exist): {str(e)}")
         await db.rollback()
+        return False

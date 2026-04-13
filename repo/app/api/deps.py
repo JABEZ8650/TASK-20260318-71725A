@@ -9,7 +9,7 @@ from sqlalchemy.orm import selectinload
 
 from app.core.config import settings
 from app.database.session import get_db
-from app.database.models import User, Role, Permission
+from app.database.models import User, Role, Permission, RevokedToken
 from pydantic import BaseModel
 
 reusable_oauth2 = OAuth2PasswordBearer(
@@ -19,6 +19,7 @@ reusable_oauth2 = OAuth2PasswordBearer(
 class TokenPayload(BaseModel):
     sub: Optional[str] = None
     org_id: Optional[str] = None
+    jti: Optional[str] = None
 
 async def get_current_user(
     db: AsyncSession = Depends(get_db), token: str = Depends(reusable_oauth2)
@@ -39,6 +40,16 @@ async def get_current_user(
             detail="Could not validate credentials",
         )
         
+    result = await db.execute(
+        select(RevokedToken).where(RevokedToken.jti == token_data.jti)
+    )
+    revoked_token = result.scalar_one_or_none()
+    if revoked_token:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Token has been revoked",
+        )
+
     result = await db.execute(
         select(User)
         .options(selectinload(User.roles).selectinload(Role.permissions))

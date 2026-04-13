@@ -1,244 +1,85 @@
 # MedOps Platform API Specification
 
-## Runtime Reality (Important)
-
-- This is a real backend API built with FastAPI.
-- The system runs in Docker and uses PostgreSQL as the database.
-- All operations are real HTTP endpoints.
-- This document serves as the living contract for all API endpoints.
-
----
+This document reflects the currently implemented endpoints.
 
 ## Source of Truth
 
-- Main entry point: `app/main.py`
-- Routes: `app/api/v1/`
-- Pydantic schemas (DTOs): `app/schemas/`
-- SQLAlchemy models: `app/models/`
-- Database & migrations: `app/db/`
-- Core logic: `app/core/`
-- Dependencies & security: `app/dependencies/`
+- Main entry point: `repo/app/main.py`
+- Route registry: `repo/app/api/v1/api.py`
+- Routes: `repo/app/api/v1/`
+- Schemas: `repo/app/schemas/`
+- Models: `repo/app/database/models.py`
+- Migrations: `repo/alembic/versions/`
 
----
+## Base URL
 
-## API Conventions
+- `/api/v1`
 
-### Base URL
-```
-/api/v1
-```
+## Health
 
-### Authentication
-- JWT Bearer Token
-- Header: `Authorization: Bearer <access_token>`
-- Organization context is embedded in the token (active organization)
+- `GET /health`
 
-### Standard Response Format
+## Auth
 
-**Success Response:**
-```json
-{
-  "code": 200,
-  "msg": "success",
-  "data": {}
-}
-```
+- `POST /auth/register`
+- `POST /auth/login` — form fields: `username`, `password`, `organization_code` (disambiguates the same username across organizations)
+- `GET /auth/me`
+- `POST /auth/logout`
+- `POST /auth/forgot-password`
+- `POST /auth/reset-password`
 
-**Error Response:**
-```json
-{
-  "code": 400,
-  "msg": "Error message here"
-}
-```
+## Organizations
 
-### Common Query Parameters
-- `organization_id` (implicit via token in most cases)
-- `page`, `limit` for pagination
-- `search` for text search
+- `POST /organizations` — **requires** `Authorization: Bearer`; creates a tenant, moves the caller into it as administrator, returns `{ organization, access_token, token_type }` (use the new token for subsequent requests)
+- `POST /organizations/join`
+- `POST /organizations/{organization_id}/invites`
 
----
+## Ops (sample)
 
-## Health Check
-**GET** `/health`  
-Status: Implemented  
-Check if the API and database are healthy.
+- `POST /ops/approve` — query/body parameter `workflow_id`; requires `workflow:approve`
 
----
+## RBAC
 
-## Auth Module
+- `POST /rbac/permissions`
+- `POST /rbac/roles`
+- `POST /rbac/roles/{role_id}/permissions/{permission_id}`
+- `POST /rbac/users/{user_id}/roles`
 
-**POST** `/auth/register`  
-Register a new user.
+## Workflows
 
-**POST** `/auth/login`  
-Login and receive JWT tokens.
+- `POST /workflows/templates`
+- `POST /workflows/templates/{template_id}/versions`
+- `POST /workflows/templates/{template_id}/rollback/{target_version}`
+- `POST /workflows/instances`
+- `POST /workflows/tasks/{task_id}/resolve`
+- `POST /workflows/admin/check-slas`
 
-**POST** `/auth/refresh`  
-Refresh access token using refresh token.
+## Attachments
 
-**GET** `/auth/me`  
-Get current user profile.
+- `POST /attachments/upload`
+- `GET /attachments/{attachment_id}/download`
 
----
+## Audits
 
-## Organization Module
-
-**POST** `/organizations`  
-Create a new organization.
-
-**GET** `/organizations`  
-List organizations user belongs to.
-
-**GET** `/organizations/{org_id}`  
-Get organization details.
-
-**POST** `/organizations/{org_id}/join`  
-Join an organization (if invite system is used).
-
----
-
-## RBAC & Permissions
-
-**GET** `/permissions`  
-Get current user's permissions in active organization.
-
-**GET** `/roles`  
-List available roles.
-
-**POST** `/roles`  
-Create custom role (admin only).
-
----
-
-## Workflow Module
-
-**POST** `/workflows`  
-Create a new workflow definition.
-
-**GET** `/workflows`  
-List workflows.
-
-**GET** `/workflows/{workflow_id}`  
-Get workflow details.
-
-**POST** `/workflows/{workflow_id}/start`  
-Start a new workflow instance (approval process).
-
-**GET** `/workflows/instances`  
-List workflow instances.
-
-**GET** `/workflows/instances/{instance_id}`  
-Get workflow instance status.
-
-**POST** `/workflows/instances/{instance_id}/approve`  
-Approve a step.
-
-**POST** `/workflows/instances/{instance_id}/reject`  
-Reject a step.
-
----
-
-## Appointment / Resource Module (Business Objects)
-
-**POST** `/appointments`  
-Create appointment / resource.
-
-**GET** `/appointments`  
-List appointments with filtering.
-
-**GET** `/appointments/{id}`  
-Get single appointment.
-
-**PATCH** `/appointments/{id}`  
-Update appointment.
-
-**DELETE** `/appointments/{id}`  
-Delete / cancel appointment.
-
----
-
-## Attachment Module
-
-**POST** `/attachments`  
-Upload file (with validation).
-
-**GET** `/attachments/{file_id}`  
-Download file (metadata + signed URL if using object storage).
-
----
-
-## Audit & Logging
-
-**GET** `/audit/logs`  
-Get audit trail (admin/reviewer only).
-
----
+- `GET /audits/`
 
 ## Analytics
 
-**GET** `/analytics/dashboard`  
-Get operational metric snapshots.
+- `GET /analytics/medical-ops`
+- `GET /analytics/search`
+- `GET /analytics/dashboard`
 
-**GET** `/analytics/workflow-stats`  
-Get workflow statistics.
+## Exports
 
----
+Supported `entity_type` values (whitelist): `audit_logs`, `users`, `workflow_instances`.
 
-## Export Module
+- `POST /exports/`
+- `GET /exports/{job_id}`
+- `GET /exports/{job_id}/download`
 
-**POST** `/exports`  
-Request data export (async).
+## Imports / Governance
 
-**GET** `/exports/{export_id}/status`  
-Check export status.
-
-**GET** `/exports/{export_id}/download`  
-Download exported file.
-
----
-
-## Error Codes
-
-- `INVALID_CREDENTIALS`
-- `USER_ALREADY_EXISTS`
-- `ORGANIZATION_NOT_FOUND`
-- `INSUFFICIENT_PERMISSIONS`
-- `WORKFLOW_NOT_FOUND`
-- `INVALID_TRANSITION`
-- `SLA_VIOLATION`
-- `FILE_TOO_LARGE`
-- `INVALID_FILE_TYPE`
-- `RESOURCE_NOT_FOUND`
-
----
-
-## Database Contract (PostgreSQL)
-
-Main tables include:
-- users
-- organizations
-- user_organization
-- roles
-- permissions
-- role_permissions
-- workflows
-- workflow_instances
-- workflow_steps
-- approvals
-- appointments (resources)
-- attachments
-- audit_logs
-- exports
-
-All tables include `organization_id` for row-level isolation.
-
----
-
-**Important Notes**
-- This specification is living and will be updated as implementation progresses.
-- All endpoints must return the standard response format.
-- Every action that modifies data must create an audit log entry.
-- Phase 0 and Phase 1 (Auth + Organization) are implemented and tested.
-
-```
+- `POST /imports/templates`
+- `POST /imports/admin/governance/archive`
+- `POST /imports/admin/imports/{batch_id}/retry`
+- `POST /imports/admin/governance/backup`

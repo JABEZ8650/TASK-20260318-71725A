@@ -2,7 +2,7 @@ import os
 import uuid
 import aiofiles
 from typing import Any
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File
+from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, Query
 from fastapi.responses import FileResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
@@ -22,6 +22,8 @@ os.makedirs(settings.STORAGE_BASE_PATH, exist_ok=True)
 @router.post("/upload", response_model=AttachmentResponse)
 async def upload_attachment(
     file: UploadFile = File(...),
+    business_type: str = Form(...),
+    business_id: str = Form(...),
     db: AsyncSession = Depends(get_db),
     # Require generic system permission, or modify to fit specific workflows later
     current_user: User = Depends(RequirePermission("attachments:upload")) 
@@ -59,10 +61,16 @@ async def upload_attachment(
                   
         file_hash = file_extractor_hash.hexdigest()
         
-        # Deduplication check globally securely mapped
-        dupe_res = await db.execute(select(Attachment).where(Attachment.file_hash == file_hash))
+        # Deduplication scoped to this organization (avoids cross-tenant blob reuse)
+        dupe_res = await db.execute(
+            select(Attachment).where(
+                Attachment.file_hash == file_hash,
+                Attachment.organization_id == current_user.organization_id,
+            )
+        )
         existing_attachment = dupe_res.scalar_one_or_none()
         
+        safe_disk_filename = os.path.basename(existing_attachment.storage_path) if existing_attachment else None
         if existing_attachment:
              physical_path = existing_attachment.storage_path
              if os.path.exists(temp_path):
@@ -77,7 +85,7 @@ async def upload_attachment(
              os.remove(temp_path)
          if isinstance(e, HTTPException):
               raise e
-         raise HTTPException(status_code=500, detail=str(e))
+         raise HTTPException(status_code=500, detail="Attachment processing failed.")
          
     # Append safe meta definitions to strict model layer
     attachment = Attachment(
@@ -87,7 +95,9 @@ async def upload_attachment(
         file_hash=file_hash,
         storage_path=physical_path,
         organization_id=current_user.organization_id,
-        uploader_id=current_user.id
+        uploader_id=current_user.id,
+        business_type=business_type,
+        business_id=business_id
     )
     db.add(attachment)
     await db.commit()
@@ -103,6 +113,8 @@ async def upload_attachment(
 @router.get("/{attachment_id}/download", response_class=FileResponse)
 async def download_attachment(
     attachment_id: str,
+    business_type: str = Query(...),
+    business_id: str = Query(...),
     db: AsyncSession = Depends(get_db),
     # Strict boundary scope reading directly into context limits
     current_user: User = Depends(get_current_user)
@@ -112,7 +124,9 @@ async def download_attachment(
     # Prevents an attacker guessing the Attachment ID belonging to another org's storage mappings.
     result = await db.execute(select(Attachment).where(
         Attachment.id == attachment_id, 
-        Attachment.organization_id == current_user.organization_id
+        Attachment.organization_id == current_user.organization_id,
+        Attachment.business_type == business_type,
+        Attachment.business_id == business_id,
     ))
     attachment = result.scalar_one_or_none()
     

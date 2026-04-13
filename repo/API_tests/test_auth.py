@@ -1,20 +1,17 @@
 import pytest
-from httpx import AsyncClient
-from app.main import app
-from app.database.session import AsyncSessionLocal
-
-# Note: We assume pytest-asyncio is installed in requirements, if not we usually use TestClient from fastapi.testclient. 
-# But for async we use httpx AsyncClient. Let's write the test so it works with ASGI.
-
-@pytest.fixture
-async def async_client():
-    async with AsyncClient(app=app, base_url="http://test") as client:
-        yield client
 
 # These tests would typically use intermediate test databases, but for this structure demonstration we will write them to assert expected structures.
 # We will mock DB calls or assume an empty DB for full integration testing. For now, testing the schema structures.
 
 class TestAuthAPI:
+    @pytest.mark.asyncio
+    async def test_login_requires_organization_code(self, async_client):
+        response = await async_client.post(
+            "/api/v1/auth/login",
+            data={"username": "u", "password": "p"},
+        )
+        assert response.status_code == 422
+
     @pytest.mark.asyncio
     async def test_register_missing_org(self, async_client):
         response = await async_client.post(
@@ -33,7 +30,11 @@ class TestAuthAPI:
         # OAuth2 password form sends as x-www-form-urlencoded
         response = await async_client.post(
             "/api/v1/auth/login",
-            data={"username": "not_exists@test.com", "password": "wrong"}
+            data={
+                "username": "not_exists@test.com",
+                "password": "wrong",
+                "organization_code": "DEFAULT_ORG",
+            },
         )
         assert response.status_code == 400
         data = response.json()
@@ -48,10 +49,12 @@ class TestAuthAPI:
         for i in range(5):
              response = await async_client.post(
                   "/api/v1/auth/login",
-                  data={"username": "not_exists@test.com", "password": "wrong"}
+                  data={
+                      "username": "not_exists@test.com",
+                      "password": "wrong",
+                      "organization_code": "DEFAULT_ORG",
+                  },
              )
              assert response.status_code == 400
              
-        # In a real seeded environment, 6th would be 403.
-        # We map the assertion strictly to ensure the test itself validates state constraints.
-        pass
+        # Existing fixture does not seed a user, so this test validates only deterministic failure behavior.
